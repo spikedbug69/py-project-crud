@@ -1,6 +1,10 @@
 """Database functions for the movie booking system."""
 
+import re
 import sqlite3
+
+# HH:MM AM/PM -> hour 1-12 (a leading 0 is optional), minutes 00-59
+TIME_PATTERN = re.compile(r"(0?[1-9]|1[0-2]):([0-5][0-9])\s*(AM|PM)")
 
 
 def connect(db_name="movies.db"):
@@ -25,7 +29,30 @@ def connect(db_name="movies.db"):
     return conn
 
 
+# ---------- validation ----------
+
+def validate_show_time(show_time):
+    """Return the show time as 'HH:MM AM/PM', or raise ValueError."""
+    match = TIME_PATTERN.fullmatch(show_time.strip().upper())
+    if match is None:
+        raise ValueError("Show time must be in HH:MM AM/PM format, e.g. 09:30 PM.")
+    hour, minute, period = match.groups()
+    return f"{int(hour):02d}:{minute} {period}"   # '9:30 pm' -> '09:30 PM'
+
+
+def validate_movie(title, show_time, total_seats):
+    title = title.strip()
+    if not title:
+        raise ValueError("Enter the movie title.")
+    if total_seats <= 0:
+        raise ValueError("Total seats must be more than 0.")
+    return title, validate_show_time(show_time), total_seats
+
+
+# ---------- movies ----------
+
 def add_movie(conn, title, show_time, total_seats):
+    title, show_time, total_seats = validate_movie(title, show_time, total_seats)
     with conn:
         return conn.execute(
             "INSERT INTO movies (title, show_time, total_seats) VALUES (?, ?, ?)",
@@ -33,16 +60,55 @@ def add_movie(conn, title, show_time, total_seats):
         ).lastrowid
 
 
-def get_movies(conn):
-    """Return each movie with the number of seats still available."""
+def get_movies(conn, search=""):
+    """Return each movie with the number of seats still available.
+
+    If search is given, only movies whose title contains it are returned
+    (LIKE '%text%' = partial match, case-insensitive for English letters).
+    """
     return conn.execute(
         """
         SELECT m.id, m.title, m.show_time,
                m.total_seats - COALESCE(SUM(b.seats), 0)
         FROM movies m LEFT JOIN bookings b ON b.movie_id = m.id
+        WHERE m.title LIKE '%' || ? || '%'
         GROUP BY m.id
-        """
+        ORDER BY m.id
+        """,
+        (search.strip(),),
     ).fetchall()
+
+
+def get_movie(conn, movie_id):
+    """Return (title, show_time, total_seats) of one movie."""
+    row = conn.execute(
+        "SELECT title, show_time, total_seats FROM movies WHERE id = ?", (movie_id,)
+    ).fetchone()
+    if row is None:
+        raise ValueError("Movie not found.")
+    return row
+
+
+def booked_seats(conn, movie_id):
+    return conn.execute(
+        "SELECT COALESCE(SUM(seats), 0) FROM bookings WHERE movie_id = ?", (movie_id,)
+    ).fetchone()[0]
+
+
+def update_movie(conn, movie_id, title, show_time, total_seats):
+    title, show_time, total_seats = validate_movie(title, show_time, total_seats)
+    get_movie(conn, movie_id)  # raises if the movie doesn't exist
+    already_booked = booked_seats(conn, movie_id)
+    if total_seats < already_booked:
+        raise ValueError(
+            f"{already_booked} seats are already booked, so total seats "
+            f"cannot be less than {already_booked}."
+        )
+    with conn:
+        conn.execute(
+            "UPDATE movies SET title = ?, show_time = ?, total_seats = ? WHERE id = ?",
+            (title, show_time, total_seats, movie_id),
+        )
 
 
 def delete_movie(conn, movie_id):
@@ -51,11 +117,11 @@ def delete_movie(conn, movie_id):
 
 
 def available_seats(conn, movie_id):
-    for row_id, _title, _time, available in get_movies(conn):
-        if row_id == movie_id:
-            return available
-    raise ValueError("Movie not found.")
+    total_seats = get_movie(conn, movie_id)[2]
+    return total_seats - booked_seats(conn, movie_id)
 
+
+# ---------- bookings ----------
 
 def book_seats(conn, movie_id, customer, seats):
     if seats <= 0:
@@ -103,3 +169,24 @@ def update_booking(conn, booking_id, customer, seats):
 def cancel_booking(conn, booking_id):
     with conn:
         conn.execute("DELETE FROM bookings WHERE id = ?", (booking_id,))
+
+
+# ---------- summary ----------
+
+def booking_summary(conn):
+    """One row per movie: id, title, number of bookings, seats booked, seats left.
+
+    LEFT JOIN keeps movies that have no bookings. COUNT(b.id) counts only real
+    bookings (it gives 0 for those movies, where COUNT(*) would wrongly give 1).
+    """
+    return conn.execute(
+        """
+        SELECT m.id, m.title,
+               COUNT(b.id),
+               COALESCE(SUM(b.seats), 0),
+               m.total_seats - COALESCE(SUM(b.seats), 0)
+        FROM movies m LEFT JOIN bookings b ON b.movie_id = m.id
+        GROUP BY m.id
+        ORDER BY m.title
+        """
+    ).fetchall()

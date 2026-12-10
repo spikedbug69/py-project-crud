@@ -45,15 +45,18 @@ class BookingApp :
         movie_tab = ttk.Frame(tabs, padding=10)
         tabs.add(movie_tab, text="Movies")
         side = self.make_side_panel(movie_tab)
+        self.search_var = self.make_search_bar(movie_tab)
         self.movies = self.make_table(movie_tab, ("ID", "Title", "Show time", "Available"))
         
         self.customer_var, self.seats_var = self.make_form(
             side, "Book tickets", ("Customer", "Seats"))
         self.make_button(side, "Book selected movie", self.book, "Accent.TButton")
         self.title_var, self.time_var, self.total_var = self.make_form(
-            side, "Manage movies", ("Title", "Show time", "Total seats"))
+            side, "Manage movies", ("Title", "Show time (HH:MM AM/PM)", "Total seats"))
         self.make_button(side, "Add movie", self.add_movie)
+        self.make_button(side, "Update selected movie", self.update_movie)
         self.make_button(side, "Delete selected movie", self.delete_movie)
+        self.movies.bind("<<TreeviewSelect>>", self.fill_movie_form)
         
         #2. Booking
         booking_tab = ttk.Frame(tabs, padding=10)
@@ -67,6 +70,12 @@ class BookingApp :
         self.make_button(side, "Update booking", self.update_booking, "Accent.TButton")
         self.make_button(side, "Cancel booking", self.cancel_booking)
         self.bookings.bind("<<TreeviewSelect>>", self.fill_booking_form)
+
+        #3. Summary
+        summary_tab = ttk.Frame(tabs, padding=10)
+        tabs.add(summary_tab, text="Booking summary")
+        self.summary = self.make_table(
+            summary_tab, ("ID", "Movie", "Bookings", "Seats booked", "Available"))
 
         self.refresh()
     
@@ -86,6 +95,18 @@ class BookingApp :
             variables.append(variable)
         return variables
     
+    def make_search_bar(self, parent):
+        bar = ttk.Frame(parent)
+        bar.pack(side="top", fill="x", pady=(0, 8))
+        variable = tk.StringVar()
+        ttk.Label(bar, text="Search title:").pack(side="left")
+        entry = ttk.Entry(bar, textvariable=variable, width=30)
+        entry.pack(side="left", padx=6)
+        entry.bind("<Return>", lambda event: self.search())
+        ttk.Button(bar, text="Search", command=self.search).pack(side="left", padx=2)
+        ttk.Button(bar, text="Show all", command=self.clear_search).pack(side="left", padx=2)
+        return variable
+
     def make_button(self, parent, text, command, style="TButton"):
         ttk.Button(parent, text=text, command=command, style=style).pack(fill="x", pady=2)
     
@@ -104,8 +125,9 @@ class BookingApp :
     
     
     def refresh(self):
-        for table, rows in ((self.movies, db.get_movies(self.conn)),
-                            (self.bookings, db.get_bookings(self.conn))):
+        for table, rows in ((self.movies, db.get_movies(self.conn, self.search_var.get())),
+                            (self.bookings, db.get_bookings(self.conn)),
+                            (self.summary, db.booking_summary(self.conn))):
             selected = table.selection()
             table.delete(*table.get_children())
             for index, row in enumerate(rows):
@@ -145,19 +167,54 @@ class BookingApp :
                     self.edit_customer_var.set(customer)
                     self.edit_seats_var.set(str(seats))
                     
-    # button actionss
-    def add_movie(self):
+    def fill_movie_form(self, event=None):
+        selection = self.movies.selection()
+        if selection:
+            title, show_time, total_seats = db.get_movie(self.conn, int(selection[0]))
+            self.title_var.set(title)
+            self.time_var.set(show_time)
+            self.total_var.set(str(total_seats))
+
+    def read_movie_form(self):
         title = self.title_var.get().strip()
         show_time = self.time_var.get().strip()
+        if not title or not show_time:
+            raise ValueError("Enter the details ")
+        return title, show_time, self.read_number(self.total_var)
+
+    def clear_movie_form(self):
+        for variable in (self.title_var, self.time_var, self.total_var):
+            variable.set("")
+
+    # button actionss
+    def add_movie(self):
         try:
-            if not title or not show_time:
-                raise ValueError("Enter the details ")
-            db.add_movie(self.conn, title, show_time, self.read_number(self.total_var))
+            db.add_movie(self.conn, *self.read_movie_form())
         except ValueError as error:
             messagebox.showwarning("Check input", str(error))
             return
-        for variable in (self.title_var, self.time_var, self.total_var):
-            variable.set("")
+        self.clear_movie_form()
+        self.refresh()
+
+    def update_movie(self):
+        movie_id = self.select_id(self.movies, "movie")
+        if movie_id is None:
+            return
+        try:
+            db.update_movie(self.conn, movie_id, *self.read_movie_form())
+        except ValueError as error:
+            messagebox.showwarning("Can't update", str(error))
+            return
+        self.refresh()
+        messagebox.showinfo("Updated", "Movie details updated.")
+
+    def search(self):
+        self.refresh()
+        if self.search_var.get().strip() and not self.movies.get_children():
+            messagebox.showinfo("Search", "No movies match that title.")
+
+    def clear_search(self):
+        self.search_var.set("")
         self.refresh()
         
     
@@ -165,6 +222,7 @@ class BookingApp :
         movie_id = self.select_id(self.movies, "movie")
         if movie_id is not None and messagebox.askyesno("Confirm", "Delete this movie?"):
             db.delete_movie(self.conn, movie_id)
+            self.clear_movie_form()
             self.refresh()
             
     def book(self):
@@ -209,21 +267,3 @@ def main() :
         
 if __name__== "__main__":
     main()
-            
-            
-    
-
-    
-    
-
-    
-
-    
-    
-    
-    
-        
-            
-        
-    
-
